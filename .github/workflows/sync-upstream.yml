@@ -1,0 +1,63 @@
+name: Sync upstream MoonTVPlus
+# 2026-12-30 上游同步（升到 v228.0.0）
+# 触发：推送 .sync-trigger
+# 关键：必须全量 fetch 上游（不能 --depth=1，否则浅历史推包缺对象，服务端 index-pack 失败）
+# 失败时会把日志 POST 到 ntfy（匿名 API 读不到 run logs）
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.sync-trigger'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync upstream while keeping our workflows
+        run: |
+          set +e
+          LOG=/tmp/sync.log
+          : > $LOG
+          {
+            echo "start $(date -u +%FT%TZ)"
+            git config user.name "sync-bot"; echo "MARK config=$?"
+            git config user.email "sync-bot@users.noreply.github.com"
+            rm -rf /tmp/wf-ours
+            mkdir -p /tmp/wf-ours
+            cp -a .github/workflows/. /tmp/wf-ours/; echo "MARK backup-wf=$?"
+            ls /tmp/wf-ours
+            git remote add upstream https://github.com/mtvpls/MoonTVPlus.git; echo "MARK remote-add=$?"
+            git fetch --no-tags upstream main; echo "MARK fetch=$?"
+            git checkout -B main FETCH_HEAD; echo "MARK checkout=$?"
+            rm -rf .github/workflows
+            mkdir -p .github/workflows
+            cp -a /tmp/wf-ours/. .github/workflows/; echo "MARK restore-wf=$?"
+            ls .github/workflows
+            rm -f .sync-trigger
+            git add -A; echo "MARK add=$?"
+            git commit -m "chore: sync upstream MoonTVPlus $(git rev-parse --short FETCH_HEAD 2>/dev/null)"; echo "MARK commit=$?"
+            git push origin main --force; echo "MARK main-push=$?"
+            git log --oneline -3
+          } >> $LOG 2>&1
+          {
+            echo "--- log tail ---"
+            tail -c 2500 $LOG
+          } > /tmp/report.txt 2>&1
+          curl -sS -X POST -H "Title: moon-sync diag2" --data-binary @/tmp/report.txt "https://ntfy.sh/moontvsync-aleng-7741206"; echo "ntfy-rc=$?"
+          tail -c 2500 $LOG
+          grep -q 'MARK main-push=0' $LOG || exit 0
+          echo "sync ok"
